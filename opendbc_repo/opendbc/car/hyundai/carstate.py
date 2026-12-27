@@ -584,6 +584,10 @@ class CarState(CarStateBase):
       _get_legacy_button_capabilities(fingerprints[0])
     )
 
+    if self.CP.carFingerprint == CAR.GENESIS_G70_2024:
+      self.CRUISE_BUTTON_ALT = False
+      self.CRUISE_BUTTON_LFA = False
+    
     cam_bus = CanBus(CP).CAM
     pt_bus = CanBus(CP).ECAN
     alt_bus = CanBus(CP).ACAN
