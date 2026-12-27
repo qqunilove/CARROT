@@ -32,6 +32,7 @@ const MAX_ASSETS: usize = 128;
 const HTML: &str = "text/html; charset=utf-8";
 const REVALIDATE: &str = "no-cache";
 const IMMUTABLE: &str = "public, max-age=31536000, immutable";
+/// `connect-src` is added per listener: for Safari 15 'self' does not include its sockets.
 const CSP: &str = "default-src 'self'; img-src 'self' blob:; media-src 'self' blob:; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
 
 // Keep these entry points aligned with the device router. Never use a global
@@ -369,6 +370,7 @@ fn resource(
     mime: &'static str,
     cache: &'static str,
 ) -> MethodRouter {
+    let policy = access.content_policy(CSP);
     let route = get(
         move |Extension(id): Extension<RequestId>, req: Request| async move {
             if mime == HTML {
@@ -410,10 +412,7 @@ fn resource(
             if let Some(coding) = variant.coding {
                 headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static(coding));
             }
-            headers.insert(
-                header::CONTENT_SECURITY_POLICY,
-                HeaderValue::from_static(CSP),
-            );
+            headers.insert(header::CONTENT_SECURITY_POLICY, policy);
             headers.insert(
                 header::X_CONTENT_TYPE_OPTIONS,
                 HeaderValue::from_static("nosniff"),

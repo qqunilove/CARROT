@@ -74,6 +74,10 @@ async fn only_published_paths_serve_the_snapshot_and_revalidate() {
     assert_eq!(headers[header::CACHE_CONTROL], REVALIDATE);
     assert_eq!(headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
     let csp = headers[header::CONTENT_SECURITY_POLICY].to_str().unwrap();
+    assert!(
+        csp.ends_with("; connect-src 'self' ws://127.0.0.1:31337"),
+        "{csp}"
+    );
     assert!(csp.contains("img-src 'self' blob:;"));
     assert!(csp.contains("media-src 'self' blob:;"));
     assert!(csp.contains("script-src 'self' 'wasm-unsafe-eval';"));
@@ -298,7 +302,12 @@ async fn guest_snapshot_is_bound_to_one_session_and_has_no_owner_routes() {
     let (headers, body) = send(&app, request("GET", path), 200).await;
     assert_eq!(body, "guest");
     assert_eq!(headers[header::CACHE_CONTROL], "no-store");
-    assert_eq!(headers[header::CONTENT_SECURITY_POLICY], CSP);
+    let csp = headers[header::CONTENT_SECURITY_POLICY].to_str().unwrap();
+    assert!(
+        csp.strip_prefix(CSP)
+            .unwrap()
+            .starts_with("; connect-src 'self' ws://")
+    );
     let (headers, body) = send(&app, request("GET", guest_js), 200).await;
     assert_eq!(body, "client");
     assert_eq!(headers[header::CACHE_CONTROL], IMMUTABLE);

@@ -2,7 +2,8 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
-import { launch } from './engine.mjs';
+import { choose, launch } from './engine.mjs';
+import { ownerLabels } from '../apps/web/src/device/terminal/owner-labels.ts';
 import { checkAccessibility } from './accessibility.mjs';
 
 const base = process.argv[2];
@@ -247,8 +248,7 @@ try {
   await owner.goto(base + '/terminal');
   await owner.locator('[data-terminal=connected]').waitFor();
   await owner.locator('.support-open button').click();
-  await dialog.locator('.support-mode').click();
-  await owner.getByRole('option').nth(1).click();
+  await choose(dialog.locator('.support-mode .cw-select'), ownerLabels[await owner.locator('html').getAttribute('lang')].allow_all);
   await inspect(owner, 'allow-all');
   await start.click();
   pin = await code.inputValue();

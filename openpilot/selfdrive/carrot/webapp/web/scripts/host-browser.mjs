@@ -1,7 +1,7 @@
 // Run only against the disposable loopback host. No API interception.
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { launch } from './engine.mjs';
+import { choose, launch } from './engine.mjs';
 import { labels as stockLabels } from '../apps/web/src/device/stock/labels.ts';
 import { copy } from '../apps/web/src/device/settings/labels.ts';
 import { profileLabels } from '../apps/web/src/device/settings/profileLabels.ts';
@@ -111,10 +111,7 @@ async function chooseModel(page, api) {
   await select.waitFor();
   // A separate client changes this group while the old choice is still on screen.
   await api('system/models', 'PATCH', { kind: 'internal', id: newer.id, expected: internal.pending });
-  const pick = async () => {
-    await select.click();
-    await page.getByRole('option', { name: other.name }).click();
-  };
+  const pick = () => choose(select, other.name, false);
   await pick();
   await page.getByText(models.ko.conflict).waitFor();
   await group.locator('[data-boot=pending]').filter({ hasText: newer.name }).waitFor();
@@ -368,10 +365,9 @@ async function preferences(first, second, api) {
     assert.equal(response.status(), 200);
   };
   const select = async (page, mode, status) => {
-    await panel(page).getByRole('combobox').click();
     const [response] = await Promise.all([
       page.waitForResponse(r => r.url().endsWith(target) && r.request().method() === 'PATCH'),
-      panel(page).getByRole('option', { name: policyLabels.ko[mode], exact: true }).click(),
+      choose(panel(page).getByRole('combobox'), policyLabels.ko[mode]),
     ]);
     assert.equal(response.status(), status);
   };

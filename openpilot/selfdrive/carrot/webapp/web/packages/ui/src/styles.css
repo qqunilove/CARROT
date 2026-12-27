@@ -1165,6 +1165,18 @@
       transform var(--cw-motion-duration-micro) var(--cw-motion-ease-standard);
   }
 
+  .cw-select--native {
+    appearance: none;
+    padding-inline-end: calc(2 * var(--cw-select-padding-x) + var(--cw-select-icon-size));
+    /* Smaller text makes iOS zoom into the page on focus. */
+    font-size: var(--cw-text-size-md);
+  }
+
+  .cw-select--native + .cw-select__chevron {
+    position: absolute;
+    inset-inline-end: var(--cw-select-padding-x);
+  }
+
   .cw-select__value {
     flex: 1 1 auto;
   }

@@ -373,6 +373,7 @@ export async function checkTerminal(parent, base, theme, locale) {
     await inside(t.end).press('Enter');
     await dialog.locator('.cw-btn--danger').click();
     await state('exited');
+    await dialog.waitFor({ state: 'hidden' });
     assert.equal(await inside(t.end).count(), 0);
     await inside(t.reconnect).waitFor();
     await leave();
