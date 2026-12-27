@@ -2,12 +2,12 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
-import { chromium } from 'playwright-core';
+import { launch } from './engine.mjs';
 import { checkAccessibility } from './accessibility.mjs';
 
 const base = process.argv[2];
 assert.ok(/^http:\/\/127\.0\.0\.1:\d+$/.test(base), 'Expected a loopback trial host');
-const browser = await chromium.launch({ channel: 'chrome', executablePath: process.env.CARROT_TEST_CHROME });
+const browser = await launch();
 const failures = [];
 
 const context = await browser.newContext({ locale: 'ko-KR', viewport: { width: 390, height: 780 }, serviceWorkers: 'block' });

@@ -1,7 +1,7 @@
 // Run only against the disposable loopback host. No API interception.
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { chromium } from 'playwright-core';
+import { launch } from './engine.mjs';
 import { labels as stockLabels } from '../apps/web/src/device/stock/labels.ts';
 import { copy } from '../apps/web/src/device/settings/labels.ts';
 import { profileLabels } from '../apps/web/src/device/settings/profileLabels.ts';
@@ -18,7 +18,7 @@ assert.match(baseURL, /^http:\/\/127\.0\.0\.1:\d+$/);
 const name = 'ShowCustomBrightness';
 const labels = copy.ko;
 const button = (root, name) => root.getByRole('button', { name, exact: true });
-const browser = await chromium.launch({ channel: 'chrome', executablePath: process.env.CARROT_TEST_CHROME });
+const browser = await launch();
 try {
   const context = await browser.newContext({ baseURL, locale: 'ko-KR', viewport: { width: 390, height: 844 } });
   context.setDefaultTimeout(8000);
