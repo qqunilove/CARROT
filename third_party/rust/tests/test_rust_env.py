@@ -1,5 +1,6 @@
-"""Fast checks with a stand-in cargo. No network."""
+"""Fast checks with a stand-in cargo and a local download server."""
 import hashlib
+import http.server
 import io
 import os
 from pathlib import Path
@@ -7,6 +8,8 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+import threading
+import time
 import tomllib
 import unittest  # noqa: TID251 -- runs with plain python3 on the device
 
@@ -29,6 +32,28 @@ esac
 """
 
 
+class Server(http.server.BaseHTTPRequestHandler):
+  """Like the real one it continues where the client asks. `cut` drops the line after that many bytes."""
+  files: dict[str, bytes] = {}
+  asked: list[str | None] = []
+  cut: list[int] = []
+
+  def do_GET(self):
+    data, asked = self.files[self.path[1:]], self.headers['Range']
+    self.asked.append(asked)
+    start = int(asked.removeprefix('bytes=').rstrip('-')) if asked else 0
+    if asked and start >= len(data):
+      return self.send_error(416)
+    self.send_response(206 if asked else 200)
+    self.send_header('Content-Length', str(len(data) - start))
+    self.end_headers()
+    end = start + self.cut.pop() if self.cut else len(data)
+    self.wfile.write(data[start:end])
+
+  def log_message(self, *args):
+    pass
+
+
 class RustEnv(unittest.TestCase):
   def setUp(self):
     temp = tempfile.TemporaryDirectory()
@@ -43,20 +68,29 @@ class RustEnv(unittest.TestCase):
     for name in ('build.sh', 'toolchain.py', 'VERSION'):
       shutil.copy(HERE / name, self.bundle)
     (self.workspace / 'rust-toolchain.toml').write_text(f'[toolchain]\nchannel = "{VERSION}"\n')
-    archive = self.bundle / 'cargo.tar.xz'
-    with tarfile.open(archive, 'w:xz') as tar:
+    archive = io.BytesIO()
+    with tarfile.open(fileobj=archive, mode='w:xz') as tar:
       for name, text in (('x/cargo/bin/cargo', CARGO), ('x/cargo/share/doc/a', 'doc'), ('x/version', VERSION)):
         info = tarfile.TarInfo(name)
         info.size, info.mode = len(text), 0o755
         tar.addfile(info, io.BytesIO(text.encode()))
-    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
-    (self.bundle / 'SHA256SUMS').write_text(f'{digest}  cargo.tar.xz\n')
+    self.archive = archive.getvalue()
+    (self.bundle / 'SHA256SUMS').write_text(f'{hashlib.sha256(self.archive).hexdigest()}  cargo.tar.xz\n')
+    Server.files, Server.asked, Server.cut = {'cargo.tar.xz': self.archive}, [], []
+    self.server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Server)
+    threading.Thread(target=self.server.serve_forever, kwargs={'poll_interval': 0.02}).start()
+    self.addCleanup(self.disconnect)
+
+  def disconnect(self):
+    self.server.shutdown()
+    self.server.server_close()
 
   def build(self, *plan, files=('libsample.so',), **env):
     self.plan.write_text(''.join(f'{step}\n' for step in plan))
     Path(f'{self.plan}.calls').write_text('')
     return subprocess.run(['bash', self.bundle / 'build.sh', self.workspace, *files], capture_output=True, text=True, timeout=30,
-                          env=os.environ | {'CARROT_RUST_DIR': str(self.store), 'PLAN': str(self.plan)} | env)
+                          env=os.environ | {'CARROT_RUST_DIR': str(self.store), 'PLAN': str(self.plan), 'CARROT_RUST_FETCH_LIMIT': '8',
+                                            'CARROT_RUST_SOURCE': f'http://127.0.0.1:{self.server.server_port}/'} | env)
 
   def calls(self):
     return [int(line) for line in Path(f'{self.plan}.calls').read_text().split()]
@@ -65,7 +99,7 @@ class RustEnv(unittest.TestCase):
   def output(self):
     return self.store / 'out/sample/libsample.so'
 
-  def test_builds_and_unpacks_once(self):
+  def test_builds_and_downloads_once(self):
     result = self.build()
     self.assertEqual(result.returncode, 0, result.stderr)
     self.assertEqual(self.output.read_text(), 'built\n')
@@ -74,12 +108,43 @@ class RustEnv(unittest.TestCase):
     (toolchain / 'kept').touch()
     self.assertEqual(self.build().returncode, 0)
     self.assertTrue((toolchain / 'kept').exists())
+    shutil.rmtree(toolchain)  # what onroad_build.py does when it is not needed for a while
+    self.assertEqual(self.build().returncode, 0)
+    self.assertEqual(Server.asked, [None])
 
-  def test_damaged_archive_is_refused(self):
-    with (self.bundle / 'cargo.tar.xz').open('ab') as f:
-      f.write(b'x')
+  def test_a_broken_connection_continues_where_it_stopped(self):
+    Server.cut = [40]
+    self.assertEqual(self.build().returncode, 0)
+    self.assertEqual(Server.asked, [None, 'bytes=40-'])
+
+  def test_a_download_continues_after_a_restart(self):
+    partial = self.store / 'archives/cargo.tar.xz.partial'
+    partial.parent.mkdir(parents=True)
+    for have in (50, len(self.archive)):
+      partial.write_bytes(self.archive[:have])
+      self.assertEqual(self.build().returncode, 0)
+      self.assertEqual(Server.asked.pop(), f'bytes={have}-')
+      shutil.rmtree(self.store / 'toolchain')
+      (self.store / 'archives/cargo.tar.xz').unlink()
+
+  def test_no_connection_can_be_tried_again(self):
+    source = self.server.server_address
+    self.server.server_close()
+    self.assertEqual(self.build(CARROT_RUST_FETCH_LIMIT='1').returncode, 3)
+    started = time.monotonic()  # without any connection it does not use up a long limit
+    self.assertEqual(self.build(CARROT_RUST_FETCH_LIMIT='600').returncode, 3)
+    self.assertLess(time.monotonic() - started, 25)
+    self.assertFalse((self.store / 'toolchain' / VERSION).exists())
+    self.server.shutdown()
+    self.server = http.server.ThreadingHTTPServer(source, Server)
+    threading.Thread(target=self.server.serve_forever, kwargs={'poll_interval': 0.02}).start()
+    self.assertEqual(self.build().returncode, 0)
+
+  def test_damaged_archive_is_refused_and_not_kept(self):
+    Server.files = {'cargo.tar.xz': self.archive + b'x'}
     self.assertEqual(self.build().returncode, 2)
-    self.assertFalse((self.store / 'toolchain').exists())
+    self.assertFalse((self.store / 'toolchain' / VERSION).exists())
+    self.assertEqual(list((self.store / 'archives').iterdir()), [])
 
   def test_the_number_of_compilers_can_be_chosen(self):
     self.assertEqual(self.build(CARROT_RUST_JOBS='3').returncode, 0)
@@ -133,14 +198,10 @@ class RustEnv(unittest.TestCase):
     self.assertEqual([p.name for p in (release / '.fingerprint').iterdir()], ['good-fedcba9876543210'])
 
 
-class Bundle(unittest.TestCase):
-  def test_archives_match_and_fit_on_github(self):
-    lines = [line.split() for line in (HERE / 'SHA256SUMS').read_text().splitlines()]
-    self.assertEqual(sorted(name for _, name in lines), sorted(path.name for path in HERE.glob('*.tar.xz')))
-    for digest, name in lines:
-      self.assertIn(VERSION, name)
-      self.assertEqual(hashlib.sha256((HERE / name).read_bytes()).hexdigest(), digest)
-      self.assertLess((HERE / name).stat().st_size, 100_000_000)
+class Pins(unittest.TestCase):
+  def test_archives_are_for_this_version(self):
+    names = [line.split()[1] for line in (HERE / 'SHA256SUMS').read_text().splitlines()]
+    self.assertEqual(sorted(names), [f'{part}-{VERSION}-aarch64-unknown-linux-gnu.tar.xz' for part in ('cargo', 'rust-std', 'rustc')])
 
   def test_the_onroad_ui_uses_this_version(self):
     file = REPO / 'openpilot/selfdrive/ui/onroad_native/rust-toolchain.toml'

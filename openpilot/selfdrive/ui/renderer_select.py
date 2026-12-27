@@ -222,7 +222,7 @@ class Failures:
 def find_library() -> Path:
   """지금 코드로 만든 라이브러리. 없으면 앞서 만든 것 가운데 지금도 쓸 수 있는 것.
 
-  코드만 먼저 올라오면 기기가 주차 중에 빌드하지만(onroad_build.py) 오래 걸린다. 그동안에도 새 화면이 나와야 한다.
+  코드만 먼저 올라오면 기기가 부팅할 때 빌드하지만(onroad_build.py), 못 할 때도 있다. 그때도 새 화면이 나와야 한다.
   """
   import platform
   from openpilot.common.swaglog import cloudlog

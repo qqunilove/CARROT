@@ -33,7 +33,7 @@ def device(tmp_path, monkeypatch):
     calls = 0
     results = []  # (종료 코드, 라이브러리 내용)
 
-    def compile(self, root, workspace, store, library):
+    def compile(self, root, workspace, store, library, show):
       self.calls += 1
       result, text = self.results.pop(0)
       if result == 0:
@@ -60,12 +60,12 @@ def test_builds_once_when_the_code_came_first(device):
 
 
 def test_a_current_prebuilt_needs_no_build_and_frees_the_space(device):
-  for name in ('toolchain/1.94.1', 'cargo-home', 'build/onroad_native', 'out/onroad_native'):
+  for name in ('archives', 'toolchain/1.94.1', 'cargo-home', 'build/onroad_native', 'out/onroad_native'):
     (device.store / name).mkdir(parents=True)
   (device.store / 'onroad_native.failures.json').write_text('{}')
   (device.prebuilt / 'manifest').write_text('new')
   assert ob.build(device.store).startswith('nothing to build') and device.calls == 0
-  assert sorted(p.name for p in device.store.iterdir()) == ['build', 'onroad_native.failures.json', 'out']
+  assert sorted(p.name for p in device.store.iterdir()) == ['archives', 'build', 'onroad_native.failures.json', 'out']
 
 
 @pytest.mark.parametrize('bad', [(1, ''), (0, 'broken')])
@@ -80,9 +80,16 @@ def test_gives_up_after_repeated_failures_until_the_code_changes(device, bad):
   assert ob.build(device.store).startswith('built in')
 
 
-def test_a_device_that_cannot_build_is_not_counted_as_a_failure(device):
-  device.results = [(ob.CANNOT_BUILD, '')]
-  assert ob.build(device.store) == 'cannot build here'
+@pytest.mark.parametrize('result, text', [(ob.CANNOT_BUILD, 'cannot build here'), (ob.NOT_FETCHED, 'Rust is not downloaded yet')])
+def test_what_the_code_did_not_cause_is_not_counted_as_a_failure(device, result, text):
+  device.results = [(result, '')]
+  assert ob.build(device.store).startswith(text)
+  assert not ob._state(device.store).exists()
+
+
+def test_a_full_disk_is_left_alone(device, monkeypatch):
+  monkeypatch.setattr(ob, 'NEEDED_BYTES', 1 << 60)
+  assert ob.build(device.store).startswith('cannot build here') and device.calls == 0
   assert not ob._state(device.store).exists()
 
 
@@ -98,19 +105,44 @@ def test_a_pull_during_the_build_does_not_label_old_code_as_new(device, monkeypa
   assert not device.out.exists()
 
 
-def test_manager_runs_it_only_while_parked_and_once(monkeypatch, tmp_path):
-  monkeypatch.setattr(ob, 'DONE', tmp_path / 'done')
-  assert ob.wanted(False) and not ob.wanted(True)
-  ob.DONE.touch()
-  assert not ob.wanted(False)
+def test_a_problem_never_stops_the_boot(device, monkeypatch, capsys):
+  monkeypatch.setenv('CARROT_RUST_DIR', str(device.store))
+  monkeypatch.setenv('CARROT_UI_RENDERER', 'legacy')
+  ob.run(print)
+  assert device.calls == 0
+  monkeypatch.setenv('CARROT_UI_RENDERER', 'native')
+  monkeypatch.setattr(ob, '_compile', lambda *args: 1 / 0)
+  ob.run(print)
+  assert 'stopped: ZeroDivisionError' in capsys.readouterr().out
 
 
-def test_starting_the_car_stops_the_compiler_too(tmp_path):
+def test_the_boot_screen_says_what_is_going_on(tmp_path):
+  workspace, store = tmp_path / 'code', tmp_path / 'store'
+  workspace.mkdir()
+  store.mkdir()
+  (workspace / 'Cargo.lock').write_text('[[package]]\n' * 3)
+  assert ob._progress(workspace, store) == 'Preparing Modern UI build'
+  (store / 'toolchain').mkdir()
+  (store / 'archives').mkdir()
+  (store / 'archives/rustc.partial').write_bytes(bytes(2_000_000))
+  assert ob._progress(workspace, store) == 'Downloading Rust · 2 MB / 100 MB'
+  (store / 'onroad_native.log').write_text('   Compiling a v1\nwarning: x\n   Compiling b v1\n')
+  assert ob._progress(workspace, store) == 'Building Modern UI · 2/3'
+
+
+def test_the_compiler_finds_what_the_cpp_build_uses(tmp_path, monkeypatch):
+  (tmp_path / 'capnproto.py').write_text("BIN_DIR = '/packages/capnp/bin'\n")
+  monkeypatch.syspath_prepend(str(tmp_path))
+  monkeypatch.delitem(sys.modules, 'capnproto', raising=False)
+  assert ob._path().endswith(':/packages/capnp/bin')
+
+
+def test_stopping_the_boot_stops_the_compiler_too(tmp_path):
   script = tmp_path / 'third_party/rust/build.sh'
   script.parent.mkdir(parents=True)
   script.write_text(f'(sleep 60 & echo $! > {tmp_path}/pid.new; mv {tmp_path}/pid.new {tmp_path}/pid; wait)\n')
-  code = 'import sys, pathlib; from openpilot.selfdrive.ui import onroad_build; onroad_build._compile(*[pathlib.Path(sys.argv[1])] * 3, "x")'
-  builder = subprocess.Popen([sys.executable, '-c', code, str(tmp_path)], stderr=subprocess.DEVNULL)
+  code = 'import sys, pathlib; from openpilot.selfdrive.ui import onroad_build; onroad_build._compile(*[pathlib.Path(sys.argv[1])] * 3, "x", print)'
+  builder = subprocess.Popen([sys.executable, '-c', code, str(tmp_path)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
   pid = tmp_path / 'pid'
   deadline = time.monotonic() + 20
   while not pid.exists() and time.monotonic() < deadline:
@@ -121,6 +153,16 @@ def test_starting_the_car_stops_the_compiler_too(tmp_path):
   assert builder.wait(timeout=3) != 0
   time.sleep(0.3)
   assert not stat.exists() or stat.read_text().rsplit(')', 1)[1].split()[0] == 'Z'
+
+
+def test_a_slow_build_does_not_hold_up_the_boot(tmp_path, monkeypatch):
+  script = tmp_path / 'third_party/rust/build.sh'
+  script.parent.mkdir(parents=True)
+  script.write_text('sleep 30\n')
+  monkeypatch.setattr(ob, 'TIME_LIMIT', 1)
+  started = time.monotonic()
+  assert ob._compile(tmp_path, tmp_path, tmp_path, 'x', print) == ob.OUT_OF_TIME
+  assert time.monotonic() - started < 5
 
 
 def test_failure_record_survives_garbage(tmp_path):
